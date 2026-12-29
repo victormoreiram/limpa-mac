@@ -17,8 +17,8 @@ fi
 sudo -v
 while true; do sudo -n true; sleep 60; kill -0 "$$" || exit; done 2>/dev/null &
 
-# Capturar espaço livre inicial (em KB)
-ESPACO_INICIAL=$(df -k / | tail -1 | awk '{print $4}')
+# Capturar métricas iniciais do disco raiz (em KB)
+read -r _ TOTAL_INICIAL_KB USADO_INICIAL_KB LIVRE_INICIAL_KB _ < <(df -k / | tail -1)
 
 # Rastrear apps de nuvem que estavam abertos para reabrir depois
 GDRIVE_WAS_RUNNING=false
@@ -91,7 +91,7 @@ PASTAS_PARA_LIMPAR=(
     "$USER_HOME/Library/Caches/CocoaPods"
     "$USER_HOME/Library/Caches/Yarn"
 
-    # Google Drive (caches e logs; evita apagar a raiz do DriveFS)
+    # Google Drive (caches e logs; mantém metadados/índices do DriveFS)
     "$USER_HOME/Library/Caches/com.google.GoogleDrive"
     "$USER_HOME/Library/Application Support/Google/DriveFS/Logs"
 
@@ -119,12 +119,10 @@ for pasta in "${PASTAS_PARA_LIMPAR[@]}"; do
     limpar_pasta "$pasta"
 done
 
-# Limpeza direcionada de subpastas de cache do DriveFS (sem mexer em metadados críticos)
-DRIVEFS_DIR="$USER_HOME/Library/Application Support/Google/DriveFS"
-if [ -d "$DRIVEFS_DIR" ]; then
-    echo "Limpando caches temporários do DriveFS..."
-    find "$DRIVEFS_DIR" -maxdepth 2 -type d \( -iname "*cache*" -o -iname "*temp*" \) -exec rm -rf {} + 2>/dev/null
-    echo "✅ Caches temporários do DriveFS limpos."
+# Diagnóstico rápido do que está em Application Support/Google (sem apagar índices)
+if [ -d "$USER_HOME/Library/Application Support/Google" ]; then
+    echo "📊 Tamanho atual em Application Support/Google:"
+    du -sh "$USER_HOME/Library/Application Support/Google"/* 2>/dev/null
 fi
 
 echo -e "\n--- 2. Limpando /var/log de forma segura ---"
@@ -173,15 +171,29 @@ if [ "$ONEDRIVE_WAS_RUNNING" = true ]; then
     echo "▶️  OneDrive reaberto."
 fi
 
-# Cálculo do espaço recuperado
-ESPACO_FINAL=$(df -k / | tail -1 | awk '{print $4}')
-DIFERENCA_KB=$((ESPACO_FINAL - ESPACO_INICIAL))
+# Capturar métricas finais do disco raiz (em KB)
+read -r _ TOTAL_FINAL_KB USADO_FINAL_KB LIVRE_FINAL_KB PERCENTUAL_USO _ < <(df -k / | tail -1)
+
+LIBERADO_KB=$((USADO_INICIAL_KB - USADO_FINAL_KB))
+
+formatar_kb_para_gb() {
+    awk -v kb="$1" 'BEGIN { printf "%.2f GB", kb / 1048576 }'
+}
+
+formatar_kb_para_mb() {
+    awk -v kb="$1" 'BEGIN { printf "%.0f MB", kb / 1024 }'
+}
 
 echo "=========================================="
-if [ "$DIFERENCA_KB" -gt 0 ]; then
-    DIFERENCA_MB=$((DIFERENCA_KB / 1024))
-    echo "🎉 Limpeza concluída! Espaço aproximado liberado: ${DIFERENCA_MB} MB"
+echo "🎉 Limpeza concluída!"
+if [ "$LIBERADO_KB" -gt 0 ]; then
+    echo "📉 Espaço total liberado: $(formatar_kb_para_gb "$LIBERADO_KB") ($(formatar_kb_para_mb "$LIBERADO_KB"))"
+elif [ "$LIBERADO_KB" -lt 0 ]; then
+    AUMENTO_KB=$((-LIBERADO_KB))
+    echo "📈 Variação no disco: +$(formatar_kb_para_gb "$AUMENTO_KB") ($(formatar_kb_para_mb "$AUMENTO_KB")) em uso durante a execução"
 else
-    echo "🎉 Limpeza concluída! Seu sistema já estava bem enxuto."
+    echo "⚖️  Espaço total liberado: 0 MB (sistema já estava enxuto)"
 fi
+echo "💾 Espaço atual utilizado: $(formatar_kb_para_gb "$USADO_FINAL_KB") de $(formatar_kb_para_gb "$TOTAL_FINAL_KB") (${PERCENTUAL_USO})"
+echo "🟢 Espaço atual livre:     $(formatar_kb_para_gb "$LIVRE_FINAL_KB")"
 echo "=========================================="
