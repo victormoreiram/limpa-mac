@@ -20,6 +20,33 @@ while true; do sudo -n true; sleep 60; kill -0 "$$" || exit; done 2>/dev/null &
 # Capturar espaço livre inicial (em KB)
 ESPACO_INICIAL=$(df -k / | tail -1 | awk '{print $4}')
 
+# Rastrear apps de nuvem que estavam abertos para reabrir depois
+GDRIVE_WAS_RUNNING=false
+ONEDRIVE_WAS_RUNNING=false
+
+fechar_app_se_aberto() {
+    local app_name="$1"
+    if pgrep -x "$app_name" >/dev/null 2>&1; then
+        echo "⏸️  Encerrando $app_name para liberar o cache com segurança..."
+        osascript -e "tell application \"$app_name\" to quit" >/dev/null 2>&1
+        sleep 3
+        if pgrep -x "$app_name" >/dev/null 2>&1; then
+            pkill -x "$app_name" 2>/dev/null
+            sleep 1
+        fi
+        return 0
+    fi
+    return 1
+}
+
+echo -e "\n--- 0. Preparando Google Drive e OneDrive ---"
+if fechar_app_se_aberto "Google Drive"; then
+    GDRIVE_WAS_RUNNING=true
+fi
+if fechar_app_se_aberto "OneDrive"; then
+    ONEDRIVE_WAS_RUNNING=true
+fi
+
 # Lista de diretórios seguros para esvaziar completamente
 PASTAS_PARA_LIMPAR=(
     # Caches e Logs do Usuário e Sistema
@@ -63,6 +90,16 @@ PASTAS_PARA_LIMPAR=(
     "$USER_HOME/Library/Caches/Homebrew"
     "$USER_HOME/Library/Caches/CocoaPods"
     "$USER_HOME/Library/Caches/Yarn"
+
+    # Google Drive (caches e logs; evita apagar a raiz do DriveFS)
+    "$USER_HOME/Library/Caches/com.google.GoogleDrive"
+    "$USER_HOME/Library/Application Support/Google/DriveFS/Logs"
+
+    # OneDrive (caches e logs do container/app)
+    "$USER_HOME/Library/Containers/com.microsoft.OneDrive-mac/Data/Library/Caches"
+    "$USER_HOME/Library/Containers/com.microsoft.OneDrive-mac/Data/Library/Logs"
+    "$USER_HOME/Library/Application Support/OneDrive/logs"
+    "$USER_HOME/Library/Caches/OneDrive"
 )
 
 # Função para limpar o conteúdo de uma pasta (incluindo arquivos ocultos)
@@ -70,7 +107,6 @@ limpar_pasta() {
     local pasta="$1"
     if [ -d "$pasta" ]; then
         echo "Limpando: $pasta"
-        # Limpa arquivos normais e ocultos sem apagar a pasta-mãe
         sudo find "$pasta" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null
         echo "✅ Conteúdo de $pasta removido."
     else
@@ -83,13 +119,19 @@ for pasta in "${PASTAS_PARA_LIMPAR[@]}"; do
     limpar_pasta "$pasta"
 done
 
+# Limpeza direcionada de subpastas de cache do DriveFS (sem mexer em metadados críticos)
+DRIVEFS_DIR="$USER_HOME/Library/Application Support/Google/DriveFS"
+if [ -d "$DRIVEFS_DIR" ]; then
+    echo "Limpando caches temporários do DriveFS..."
+    find "$DRIVEFS_DIR" -maxdepth 2 -type d \( -iname "*cache*" -o -iname "*temp*" \) -exec rm -rf {} + 2>/dev/null
+    echo "✅ Caches temporários do DriveFS limpos."
+fi
+
 echo -e "\n--- 2. Limpando /var/log de forma segura ---"
-# Apaga apenas arquivos de log antigos/compactados sem destruir a estrutura de pastas
 sudo find /var/log -type f \( -name "*.log" -o -name "*.gz" -o -name "*.bz2" -o -name "*.out" -o -name "*.old" \) -delete 2>/dev/null
 echo "✅ Logs de sistema (/var/log) limpos."
 
 echo -e "\n--- 3. Limpando arquivos temporários antigos (/tmp) ---"
-# Apaga apenas arquivos não acessados nos últimos 3 dias para não travar apps abertos
 sudo find /private/var/tmp -mindepth 1 -mtime +3 -delete 2>/dev/null
 echo "✅ Arquivos temporários antigos removidos."
 
@@ -119,6 +161,17 @@ echo "Limpando cache de DNS..."
 sudo dscacheutil -flushcache 2>/dev/null
 sudo killall -HUP mDNSResponder 2>/dev/null
 echo "✅ Cache de DNS renovado."
+
+# Reabrir apps de nuvem se estavam ativos antes da limpeza
+echo -e "\n--- 5. Reabrindo serviços de nuvem ---"
+if [ "$GDRIVE_WAS_RUNNING" = true ]; then
+    open -a "Google Drive" 2>/dev/null
+    echo "▶️  Google Drive reaberto."
+fi
+if [ "$ONEDRIVE_WAS_RUNNING" = true ]; then
+    open -a "OneDrive" 2>/dev/null
+    echo "▶️  OneDrive reaberto."
+fi
 
 # Cálculo do espaço recuperado
 ESPACO_FINAL=$(df -k / | tail -1 | awk '{print $4}')
